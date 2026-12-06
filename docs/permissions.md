@@ -31,6 +31,8 @@ A pairing invitation is neither. It is an expiring, single-use exchange that cre
 
 Agents and terminals use workspace authority. Both can execute code and mutate the workspace, so separate write permissions would claim an isolation boundary the daemon cannot enforce.
 
+Browser cookie sync uses `workspace.write`: the synced cookies are live web sessions, as strong as driving the desktop browser. See [Browser cookie sync](browser-cookie-sync.md#security).
+
 Connected-host management uses `tunnel.manage`; source-owned connection and metadata replacement
 requires the producer or `access.manage`. Routed operations retain both caller and link authority,
 see [Connected hosts](connected-hosts.md#ownership-and-authority).

@@ -86,6 +86,7 @@ import {
   getDesktopBrowserHostRegistration,
   mountBrowserAutomationDaemonClientHandler,
 } from "@/desktop/browser/automation/handler";
+import { mountBrowserCookieSyncDaemonClientHandler } from "@/desktop/browser/cookie-sync";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
 import {
   applyFailedStartupSettings,
@@ -756,7 +757,11 @@ function createDefaultDeps(
         browserHostRegistration,
         { serverId: host.serverId },
       );
+      const unmountBrowserCookieSync = mountBrowserCookieSyncDaemonClientHandler(client, {
+        serverId: host.serverId,
+      });
       return () => {
+        unmountBrowserCookieSync();
         unmountBrowserAutomation();
         unmountServerData();
       };

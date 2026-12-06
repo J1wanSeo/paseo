@@ -72,6 +72,7 @@ $PASEO_HOME/
 ├── plugins/
 │   ├── sources.json                      # Managed kind and Git acquisition remote
 │   └── {pluginId}/{uuid}/                # Git checkout or npm package/lockfile/dependency tree
+├── browser-cookie-sync.json             # Synced desktop browser cookies (mode 0600), see browser-cookie-sync.md
 └── push-tokens.json                     # Expo push notification tokens
 ```
 

@@ -34,6 +34,13 @@ import {
   HostsRouteClosedSchema,
 } from "./hosts.js";
 import {
+  BrowserCookieSyncChangedSchema,
+  BrowserCookieSyncPullRequestSchema,
+  BrowserCookieSyncPullResponseSchema,
+  BrowserCookieSyncPushRequestSchema,
+  BrowserCookieSyncPushResponseSchema,
+} from "./browser-cookie-sync.js";
+import {
   TunnelProvidersListRequestSchema,
   TunnelProvidersListResponseSchema,
   TunnelExposuresListRequestSchema,
@@ -46,6 +53,7 @@ import {
   WorkspaceScriptTunnelSchema,
 } from "./tunnels.js";
 export * from "./tunnels.js";
+export * from "./browser-cookie-sync.js";
 import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
@@ -3852,6 +3860,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposureOpenRequestSchema,
   TunnelExposureCloseRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
+  BrowserCookieSyncPushRequestSchema,
+  BrowserCookieSyncPullRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -4554,6 +4564,9 @@ export const ServerInfoStatusPayloadSchema = z
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
+        // COMPAT(browserCookieSync): added in v0.19.3, remove gate after 2027-06-06.
+        // Daemons without it reject `browser.cookie_sync.*` requests.
+        browserCookieSync: z.boolean().optional(),
       })
       .optional(),
   })
@@ -8234,6 +8247,9 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   TunnelExposureOpenResponseSchema,
   TunnelExposureCloseResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
+  BrowserCookieSyncPushResponseSchema,
+  BrowserCookieSyncPullResponseSchema,
+  BrowserCookieSyncChangedSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,

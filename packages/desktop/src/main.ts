@@ -102,6 +102,7 @@ import {
   applyProxiedWebContentsPolicy,
   createElectronBrowserProxyController,
 } from "./features/browser-proxy/index.js";
+import { createElectronBrowserCookieSync } from "./features/browser-cookie-sync/index.js";
 import { parseOpenProjectPathFromArgv } from "./open-project-routing.js";
 import {
   createDesktopWindowOwner,
@@ -230,6 +231,9 @@ const browserKeyboard = new BrowserKeyboard(getPaseoBrowserWebviewRegistry());
 browserKeyboard.registerIpc();
 const browserProxy = createElectronBrowserProxyController({
   readLocalCredential: readDesktopManagedLocalCredential,
+});
+const browserCookieSync = createElectronBrowserCookieSync({
+  userDataPath: app.getPath("userData"),
 });
 
 function showBrowserWebviewContextMenu(
@@ -999,6 +1003,7 @@ async function createWindow(
     }
     if (params.partition) {
       installBrowserWebviewSessionPermissions(session.fromPartition(params.partition));
+      browserCookieSync.attachPartition(params.partition);
     }
     webPreferences.nodeIntegration = false;
     // The sandboxed keyboard preload must run in every frame so focused iframes keep
@@ -1259,6 +1264,7 @@ async function bootstrap(): Promise<void> {
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
   browserProxy.registerIpc();
+  browserCookieSync.registerIpc();
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
@@ -1324,6 +1330,9 @@ const quitLifecycle = createQuitLifecycle({
     closeAllTransportSessions();
     void browserProxy.dispose().catch((error) => {
       log.warn("[browser-proxy] failed to dispose browser proxies on quit", error);
+    });
+    void browserCookieSync.dispose().catch((error) => {
+      log.warn("[browser-cookie-sync] failed to flush on quit", error);
     });
   },
   stopDesktopManagedDaemonIfNeeded: () =>

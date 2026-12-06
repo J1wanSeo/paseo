@@ -4,6 +4,10 @@ import type { BrowserKeyboardPolicy } from "@/keyboard";
 import type { IdentityColorName } from "@/styles/identity-colors";
 import type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
+import type {
+  BrowserCookieTombstone,
+  BrowserSyncedCookie,
+} from "@getpaseo/protocol/browser-cookie-sync";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 type BrowserAutomationExecuteRequest = Extract<
@@ -252,6 +256,20 @@ export interface DesktopBrowserBridge {
   ) => Promise<string | null>;
   /** Copy element text and/or an image to the system clipboard from main. */
   copyElement?: (payload: { text?: string; imageDataUrl?: string }) => Promise<boolean>;
+  /** This machine's browser cookies, synced through connected daemons. */
+  cookieSync?: {
+    snapshot?: (input: { profileSlug: string }) => Promise<{
+      cookies: BrowserSyncedCookie[];
+      removed: BrowserCookieTombstone[];
+    }>;
+    apply?: (input: {
+      profileSlug: string;
+      cookies: BrowserSyncedCookie[];
+      removed: BrowserCookieTombstone[];
+    }) => Promise<{ applied: number; skipped: number; failed: number }>;
+    getClientId?: () => Promise<string>;
+    claim?: (input: { batchId: string; serverId: string }) => Promise<boolean>;
+  };
 }
 
 export interface DesktopInvokeBridge {

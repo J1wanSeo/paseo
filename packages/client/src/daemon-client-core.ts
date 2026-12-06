@@ -75,6 +75,10 @@ import type {
   FileDownloadTokenResponse,
   FileUploadResponse,
   NetworkTunnelCreateTicketPayload,
+  BrowserCookieSyncPullPayload,
+  BrowserCookieSyncPushPayload,
+  BrowserCookieTombstone,
+  BrowserSyncedCookie,
   FileExplorerResponse,
   FileVersion,
   FileWriteResult,
@@ -6649,6 +6653,96 @@ export class DaemonClientCore {
     return this.sendNamespacedCorrelatedSessionRequest<"network.tunnel.create_ticket.response">({
       requestId,
       message: { type: "network.tunnel.create_ticket.request" },
+    });
+  }
+
+  /** Whether this daemon stores and relays browser cookies between desktop clients. */
+  supportsBrowserCookieSync(): boolean {
+    // COMPAT(browserCookieSync): added in v0.19.3, remove gate after 2027-06-06.
+    return this.getLastServerInfoMessage()?.features?.browserCookieSync === true;
+  }
+
+  private requireBrowserCookieSync(): void {
+    if (!this.isConnected) throw this.unavailableError();
+    if (!this.supportsBrowserCookieSync()) {
+      throw Object.assign(new Error("Update the daemon to sync browser cookies"), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  /** Merges cookie changes into the daemon's copy of a browser profile. */
+  async pushBrowserCookies(input: {
+    profileSlug: string;
+    cookies: BrowserSyncedCookie[];
+    removed: BrowserCookieTombstone[];
+    sourceClientId?: string;
+    requestId?: string;
+  }): Promise<BrowserCookieSyncPushPayload> {
+    this.requireBrowserCookieSync();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"browser.cookie_sync.push.response">({
+        requestId: input.requestId,
+        message: {
+          type: "browser.cookie_sync.push.request",
+          profileSlug: input.profileSlug,
+          sourceClientId: input.sourceClientId ?? this.config.clientId,
+          updatedAt: Date.now(),
+          cookies: input.cookies,
+          removed: input.removed,
+        },
+      });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload;
+  }
+
+  /** Reads one page of a browser profile's cookie changes after `sinceRevision`. */
+  async pullBrowserCookies(input: {
+    profileSlug: string;
+    sinceRevision?: number;
+    requestId?: string;
+  }): Promise<BrowserCookieSyncPullPayload> {
+    this.requireBrowserCookieSync();
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"browser.cookie_sync.pull.response">({
+        requestId: input.requestId,
+        message: {
+          type: "browser.cookie_sync.pull.request",
+          profileSlug: input.profileSlug,
+          ...(input.sinceRevision !== undefined ? { sinceRevision: input.sinceRevision } : {}),
+        },
+      });
+    if (payload.error !== null) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Observes a browser profile's cookies. The snapshot is the first page after
+   * `sinceRevision()`; read the rest with `pullBrowserCookies` while `hasMore`. Updates are
+   * `browser.cookie_sync.changed` messages other sessions caused. On reconnect the
+   * observation pulls again from `sinceRevision()`.
+   */
+  observeBrowserCookies(input: {
+    profileSlug: string;
+    sinceRevision?: () => number | undefined;
+  }): OwnedSubscription<BrowserCookieSyncPullPayload> {
+    return this.owned.observe(async (accept) => {
+      this.requireBrowserCookieSync();
+      const sinceRevision = input.sinceRevision?.();
+      const payload = await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "browser.cookie_sync.pull.request",
+          profileSlug: input.profileSlug,
+          observe: true,
+          ...(sinceRevision !== undefined ? { sinceRevision } : {}),
+        },
+        responseType: "browser.cookie_sync.pull.response",
+      });
+      if (payload.error !== null) throw new Error(payload.error);
+      if (!payload.subscriptionId) throw new Error("Host omitted subscription identity");
+      const snapshot = { ...payload, subscriptionId: payload.subscriptionId };
+      accept(snapshot);
+      return snapshot;
     });
   }
 
