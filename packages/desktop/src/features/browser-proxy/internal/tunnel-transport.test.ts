@@ -99,6 +99,22 @@ async function routedPair(options: { originPassword?: string } = {}) {
   return { a, b, serverId, mintTicket };
 }
 
+/** Accepts TCP and never answers the WebSocket upgrade, so a client socket stays CONNECTING. */
+async function silentTcpServer(): Promise<number> {
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => {});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  cleanup.push(() => {
+    for (const socket of sockets) socket.destroy();
+    return closeServer(server);
+  });
+  return (server.address() as AddressInfo).port;
+}
+
 async function httpTarget(body: string): Promise<number> {
   const server = createHttpServer((_request, response) => {
     response.setHeader("connection", "close");
@@ -357,6 +373,42 @@ describe("openTunnelWireConnection", () => {
     ).rejects.toThrow(/Timed out waiting for tunnel_ready handshake/);
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+
+  test.each([
+    ["direct TCP", (port: number): HostTransportSpec => `tcp://127.0.0.1:${port}`],
+    [
+      "relay",
+      (port: number): HostTransportSpec =>
+        serializeRelayConnectionUri({
+          offer: {
+            v: 2,
+            serverId: "srv_silent",
+            daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+            relay: { endpoint: `127.0.0.1:${port}`, useTls: false },
+          },
+        }),
+    ],
+  ])(
+    "%s: timing out while the WebSocket is still CONNECTING rejects with no uncaught error",
+    async (_name, targetFor) => {
+      const port = await silentTcpServer();
+      const uncaught: string[] = [];
+      const record = (error: Error) => uncaught.push(error.message);
+      process.on("uncaughtException", record);
+      cleanup.push(() => process.off("uncaughtException", record));
+
+      await expect(
+        openTunnelWireConnection({
+          target: targetFor(port),
+          ticket: "ticket",
+          timeoutMs: 200,
+        }),
+      ).rejects.toThrow(/Timed out connecting tunnel transport/);
+      // `ws` emits the aborted handshake's error a tick after the close.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(uncaught).toEqual([]);
+    },
+  );
 
   test("an unreachable daemon rejects instead of hanging", async () => {
     const closed = net.createServer();
