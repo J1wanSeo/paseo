@@ -98,12 +98,14 @@ function openTunnelOnTransport(
       if (closed) return;
       closed = true;
       clearTimeout(timer);
-      for (const unsubscribe of subscriptions) unsubscribe();
+      // Close before unsubscribing: anything the transport reports while it closes still
+      // reaches a listener here, and `closed` makes those reports no-ops.
       try {
         transport.close();
       } catch {
         // Already closed.
       }
+      for (const unsubscribe of subscriptions) unsubscribe();
       for (const listener of closeListeners) listener(error);
       closeListeners.clear();
       binaryListeners.clear();

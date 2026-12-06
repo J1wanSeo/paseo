@@ -32,6 +32,8 @@ export interface HostTransportOptions {
   connectTimeoutMs?: number;
 }
 
+function ignoreSocketError(): void {}
+
 type DaemonTransportAttempt = Parameters<DaemonTransportFactory>[0];
 
 interface AttemptScope {
@@ -185,6 +187,12 @@ export function createHostTransportFactory(
             maxPayload: 100 * 1024 * 1024,
           },
         );
+        // `ws` throws an `error` event that has no listener, and closing or terminating a
+        // socket that is still CONNECTING always emits one ("WebSocket was closed before the
+        // connection was established"), one tick later. Consumers unsubscribe before they
+        // close, so this attempt keeps a sink on its socket for the socket's whole life;
+        // consumers still see errors through their own listeners.
+        socket.on("error", ignoreSocketError);
         scope.defer(() => socket.terminate());
         assertOutboundCapacity = (bytes) => {
           if (socket.bufferedAmount + bytes > 128 * 1024 * 1024) {
