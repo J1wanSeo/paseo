@@ -32,26 +32,26 @@ With one host that can open tabs, omit `browserHostId`. With several, pass an ID
 
 ## Reading the page
 
-| Tool                 | Arguments                              | Purpose                                                                               |
-| -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------- |
-| `browser_snapshot`   | `browserId`                            | Return the page as an accessibility tree with element refs.                           |
-| `browser_screenshot` | `browserId, fullPage?`                 | Capture a PNG of the viewport, or the full page with `fullPage`.                      |
-| `browser_logs`       | `browserId, maxEntries?`               | Read recent console messages and network entries: URL, timing, size and HTTP status.  |
-| `browser_wait`       | `browserId, text? \| url?, timeoutMs?` | Wait until the page contains text or reaches a URL fragment (exactly one of the two). |
+| Tool                 | Arguments                              | Purpose                                                                                                                   |
+| -------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `browser_snapshot`   | `browserId`                            | Return the page as an accessibility tree with element refs (including iframes and hidden `<input type="file">` elements). |
+| `browser_screenshot` | `browserId, fullPage?`                 | Capture a PNG of the viewport, or the full page with `fullPage`.                                                          |
+| `browser_logs`       | `browserId, maxEntries?`               | Read recent console messages and network entries: URL, timing, size and HTTP status.                                      |
+| `browser_wait`       | `browserId, text? \| url?, timeoutMs?` | Wait until the page contains text or reaches a URL fragment (exactly one of the two).                                     |
 
 ## Interacting
 
-| Tool               | Arguments                                           | Purpose                                                                              |
-| ------------------ | --------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `browser_click`    | `browserId, ref, button?, doubleClick?, modifiers?` | Click an element — left/right/middle, double-click, keyboard modifiers.              |
-| `browser_fill`     | `browserId, ref, value`                             | Set the value of an input-like element.                                              |
-| `browser_type`     | `browserId, text, ref?`                             | Type text into an element, or into the focused element when `ref` is omitted.        |
-| `browser_keypress` | `browserId, key, ref?`                              | Press a key (`Enter`, `Escape`, `Tab`, `Space`, …) on an element or the focused one. |
-| `browser_hover`    | `browserId, ref`                                    | Hover an element — triggers real CSS `:hover`.                                       |
-| `browser_select`   | `browserId, ref, value`                             | Choose an option in a `<select>`.                                                    |
-| `browser_drag`     | `browserId, sourceRef, targetRef`                   | Drag one element onto another.                                                       |
-| `browser_upload`   | `browserId, ref, filePaths`                         | Set files on a file input. Paths must be inside the agent's workspace.               |
-| `browser_scroll`   | `browserId, deltaX, deltaY, ref?`                   | Scroll the page, or center the wheel input over an element with `ref`.               |
+| Tool               | Arguments                                           | Purpose                                                                                                                                  |
+| ------------------ | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `browser_click`    | `browserId, ref, button?, doubleClick?, modifiers?` | Click an element — left/right/middle, double-click, keyboard modifiers.                                                                  |
+| `browser_fill`     | `browserId, ref, value`                             | Set the value of an input-like element.                                                                                                  |
+| `browser_type`     | `browserId, text, ref?`                             | Type text into an element, or into the focused element when `ref` is omitted.                                                            |
+| `browser_keypress` | `browserId, key, ref?`                              | Press a key (`Enter`, `Escape`, `Tab`, `Space`, …) on an element or the focused one.                                                     |
+| `browser_hover`    | `browserId, ref`                                    | Hover an element — triggers real CSS `:hover`.                                                                                           |
+| `browser_select`   | `browserId, ref, value`                             | Choose an option in a `<select>`.                                                                                                        |
+| `browser_drag`     | `browserId, sourceRef, targetRef`                   | Drag one element onto another.                                                                                                           |
+| `browser_upload`   | `browserId, ref, filePaths`                         | Set files on a file input. Paths must be inside the agent's workspace; remote workspaces stream files to the browser host automatically. |
+| `browser_scroll`   | `browserId, deltaX, deltaY, ref?`                   | Scroll the page, or center the wheel input over an element with `ref`.                                                                   |
 
 ## Navigation
 
@@ -72,11 +72,12 @@ With one host that can open tabs, omit `browserHostId`. With several, pass an ID
 
 Tools return structured errors rather than failing silently. The ones agents see most:
 
-| Code                     | Meaning                                                                         |
-| ------------------------ | ------------------------------------------------------------------------------- |
-| `browser_disabled`       | Browser tools are turned off on this host.                                      |
-| `browser_no_host`        | There is no connected browser host, or the selected host disconnected.          |
-| `browser_host_ambiguous` | Several hosts can open tabs. Choose one from the error and retry with its ID.   |
-| `browser_stale_ref`      | The ref no longer matches the page — take a new snapshot.                       |
-| `browser_timeout`        | The element never became actionable, or the wait condition never held.          |
-| `browser_denied`         | The action isn't allowed — e.g. a non-`http(s)` URL, or no history to navigate. |
+| Code                     | Meaning                                                                                                                                                |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `browser_disabled`       | Browser tools are turned off on this host.                                                                                                             |
+| `browser_no_host`        | There is no connected browser host, or the selected host disconnected.                                                                                 |
+| `browser_host_ambiguous` | Several hosts can open tabs. Choose one from the error and retry with its ID.                                                                          |
+| `browser_stale_ref`      | The ref no longer matches the page — take a new snapshot.                                                                                              |
+| `browser_timeout`        | The element never became actionable, or the wait condition never held.                                                                                 |
+| `browser_denied`         | The action isn't allowed — e.g. a non-`http(s)` URL, or no history to navigate.                                                                        |
+| `browser_unsupported`    | The action isn't supported by this host or input — e.g. a path outside the agent's workspace, a file over the upload limit, or an older desktop build. |

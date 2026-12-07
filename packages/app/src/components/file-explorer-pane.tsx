@@ -95,6 +95,8 @@ import {
   type ExplorerTreeRow,
 } from "@/file-explorer/tree";
 import { useWorkspaceFileDragSource } from "@/attachments/use-workspace-file-drag-source";
+import { WORKSPACE_FILE_DRAG_MIME } from "@/attachments/workspace-file-drag";
+import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useToast } from "@/contexts/toast-context";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
@@ -132,11 +134,13 @@ type ExplorerEntryRef = Pick<ExplorerEntry, "kind" | "name" | "path">;
 /** What every row can do with its entry, whether the tree or the filter lists it. */
 interface EntryRowActions {
   onEntryPress: (entry: ExplorerEntryRef) => void;
+  onEntryDoubleClick?: (entry: ExplorerEntryRef) => void;
   onSelectEntry: (entry: ExplorerEntryRef) => void;
   onCopyPath: (path: string) => void;
   onCopyRelativePath: (path: string) => void;
   onOpenInEditor?: (entry: ExplorerEntryRef) => void;
   editorTargetName?: string;
+  onOpenInDefaultApp?: (entry: ExplorerEntryRef) => void;
   onRevealEntry?: (entry: ExplorerEntryRef) => void;
   revealTargetName?: string;
   onDownloadEntry: (entry: ExplorerEntryRef) => void;
@@ -289,6 +293,49 @@ function EntryNameInputRow({
   );
 }
 
+function useTreeRowDomBridge(params: {
+  dragSourceRef: ((node: View | null) => void) | undefined;
+  entry: ExplorerEntryRef;
+  isDirectory: boolean;
+  onEntryDoubleClick?: (entry: ExplorerEntryRef) => void;
+}) {
+  const { dragSourceRef, entry, isDirectory, onEntryDoubleClick } = params;
+  const rowDomNodeRef = useRef<HTMLElement | null>(null);
+  const entryInfoRef = useCallback(
+    (node: View | null) => {
+      dragSourceRef?.(node);
+      const element =
+        isWeb && typeof HTMLElement !== "undefined" && node instanceof HTMLElement ? node : null;
+      rowDomNodeRef.current = element;
+      if (element) {
+        if (isDirectory) {
+          element.dataset.paseoDropDir = entry.path;
+        } else {
+          delete element.dataset.paseoDropDir;
+        }
+      }
+    },
+    [dragSourceRef, entry.path, isDirectory],
+  );
+
+  useEffect(() => {
+    if (!isWeb || isDirectory || !onEntryDoubleClick) return;
+    const element = rowDomNodeRef.current;
+    if (!element) return;
+    const handleDblClick = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onEntryDoubleClick(entry);
+    };
+    element.addEventListener("dblclick", handleDblClick);
+    return () => {
+      element.removeEventListener("dblclick", handleDblClick);
+    };
+  }, [entry, isDirectory, onEntryDoubleClick]);
+
+  return entryInfoRef;
+}
+
 function TreeRowItem({
   serverId,
   workspaceId,
@@ -300,11 +347,13 @@ function TreeRowItem({
   parentDirectory,
   onRevealInFiles,
   onEntryPress,
+  onEntryDoubleClick,
   onSelectEntry,
   onCopyPath,
   onCopyRelativePath,
   onOpenInEditor,
   editorTargetName,
+  onOpenInDefaultApp,
   onRevealEntry,
   revealTargetName,
   onDownloadEntry,
@@ -327,6 +376,12 @@ function TreeRowItem({
     serverId,
     workspaceId,
     path: entry.path,
+  });
+  const entryInfoRef = useTreeRowDomBridge({
+    dragSourceRef,
+    entry,
+    isDirectory,
+    onEntryDoubleClick,
   });
 
   const handlePress = useCallback(() => {
@@ -362,6 +417,10 @@ function TreeRowItem({
   const handleOpenInEditor = useCallback(() => {
     onOpenInEditor?.(entry);
   }, [entry, onOpenInEditor]);
+
+  const handleOpenInDefaultApp = useCallback(() => {
+    onOpenInDefaultApp?.(entry);
+  }, [entry, onOpenInDefaultApp]);
 
   const handleReveal = useCallback(() => {
     onRevealEntry?.(entry);
@@ -421,7 +480,7 @@ function TreeRowItem({
         testID={testID}
       >
         <TreeIndentGuides depth={depth} />
-        <View ref={dragSourceRef} style={styles.entryInfo}>
+        <View ref={entryInfoRef} style={styles.entryInfo}>
           <View style={styles.entryIcon}>
             <EntryIcon entry={entry} loading={loading} isExpanded={isExpanded} isMatch={isMatch} />
           </View>
@@ -447,6 +506,7 @@ function TreeRowItem({
         fileKind={entry.kind}
         onOpenInEditor={isDirectory && onOpenInEditor ? handleOpenInEditor : undefined}
         editorTargetName={editorTargetName}
+        onOpenInDefaultApp={onOpenInDefaultApp ? handleOpenInDefaultApp : undefined}
         onCopyPath={handleCopy}
         onCopyRelativePath={handleCopyRelativePath}
         onReveal={onRevealEntry ? handleReveal : undefined}
@@ -1043,14 +1103,184 @@ export function FileExplorerPane({
   const showBackFromError = Boolean(displayedError && selectedEntryPath);
   const errorRecoveryPath = useMemo(() => getErrorRecoveryPath(explorerState), [explorerState]);
 
+  const handleOpenEntryInDefaultApp = useCallback(
+    (entry: ExplorerEntryRef) => {
+      if (entry.kind !== "file") return;
+      void fileActions.openInDefaultApp(entry.path);
+    },
+    [fileActions],
+  );
+
+  const dropContainerRef = useRef<View | null>(null);
+  const [dropTargetDir, setDropTargetDir] = useState<string | null>(null);
+  const [isUploadingDrop, setIsUploadingDrop] = useState(false);
+
+  const uploadDroppedFiles = useCallback(
+    async (files: File[], targetDirectory: string, skippedDirectoryCount: number) => {
+      if (!client || !normalizedWorkspaceRoot) {
+        return;
+      }
+      if (files.length === 0) {
+        if (skippedDirectoryCount > 0) {
+          toast.error("Dropping folders is not supported yet. Drop files instead.");
+        }
+        return;
+      }
+      setIsUploadingDrop(true);
+      let uploadedCount = 0;
+      const errors: string[] = [];
+      try {
+        for (const file of files) {
+          if (file.size > FILE_UPLOAD_MAX_BYTES) {
+            errors.push(`${file.name} exceeds the 50 MB upload limit.`);
+            continue;
+          }
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const response = await client.uploadFile({
+              fileName: file.name,
+              mimeType: file.type || "application/octet-stream",
+              bytes,
+              workspace: {
+                cwd: normalizedWorkspaceRoot,
+                targetDirectory,
+              },
+            });
+            if (response.error) {
+              errors.push(`${file.name}: ${response.error}`);
+            } else {
+              uploadedCount += 1;
+            }
+          } catch (uploadError) {
+            const message =
+              uploadError instanceof Error ? uploadError.message : String(uploadError);
+            errors.push(`${file.name}: ${message}`);
+          }
+        }
+        if (uploadedCount > 0) {
+          await requestDirectoryListing(targetDirectory, {
+            recordHistory: false,
+            setCurrentPath: false,
+          });
+          const destLabel = targetDirectory === "." ? "workspace root" : targetDirectory;
+          toast.show(
+            uploadedCount === 1
+              ? `Uploaded 1 file to ${destLabel}`
+              : `Uploaded ${uploadedCount} files to ${destLabel}`,
+          );
+        }
+        if (skippedDirectoryCount > 0) {
+          toast.error("Folders were skipped. Drop individual files to upload.");
+        }
+        if (errors.length > 0) {
+          toast.error(errors[0] ?? "File upload failed.");
+        }
+      } finally {
+        setIsUploadingDrop(false);
+      }
+    },
+    [client, normalizedWorkspaceRoot, requestDirectoryListing, toast],
+  );
+
+  useEffect(() => {
+    if (!isWeb || !client || !normalizedWorkspaceRoot) return;
+    const node = dropContainerRef.current;
+    if (typeof HTMLElement === "undefined" || !(node instanceof HTMLElement)) return;
+
+    let dragDepth = 0;
+
+    const isExternalFileDrag = (dataTransfer: DataTransfer | null): boolean => {
+      if (!dataTransfer) return false;
+      const types = new Set(dataTransfer.types ?? []);
+      return types.has("Files") && !types.has(WORKSPACE_FILE_DRAG_MIME);
+    };
+
+    const resolveDropDir = (target: EventTarget | null): string => {
+      if (typeof Element !== "undefined" && target instanceof Element) {
+        const dirEl = target.closest("[data-paseo-drop-dir]");
+        const dir = dirEl?.getAttribute("data-paseo-drop-dir");
+        if (dir) return dir;
+      }
+      return ".";
+    };
+
+    const handleDragEnter = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      dragDepth += 1;
+      setDropTargetDir(resolveDropDir(event.target));
+    };
+
+    const handleDragOver = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = "copy";
+      }
+      setDropTargetDir(resolveDropDir(event.target));
+    };
+
+    const handleDragLeave = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        setDropTargetDir(null);
+      }
+    };
+
+    const handleDrop = (event: DragEvent) => {
+      if (!isExternalFileDrag(event.dataTransfer)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dragDepth = 0;
+      const targetDirectory = resolveDropDir(event.target);
+      setDropTargetDir(null);
+
+      const dt = event.dataTransfer;
+      if (!dt) return;
+      const files: File[] = [];
+      let skippedDirs = 0;
+      if (dt.items && dt.items.length > 0) {
+        for (const item of Array.from(dt.items)) {
+          if (item.kind !== "file") continue;
+          const entry = (
+            item as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }
+          ).webkitGetAsEntry?.();
+          if (entry?.isDirectory) {
+            skippedDirs += 1;
+            continue;
+          }
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      } else {
+        files.push(...Array.from(dt.files ?? []));
+      }
+      void uploadDroppedFiles(files, targetDirectory, skippedDirs);
+    };
+
+    node.addEventListener("dragenter", handleDragEnter);
+    node.addEventListener("dragover", handleDragOver);
+    node.addEventListener("dragleave", handleDragLeave);
+    node.addEventListener("drop", handleDrop);
+    return () => {
+      node.removeEventListener("dragenter", handleDragEnter);
+      node.removeEventListener("dragover", handleDragOver);
+      node.removeEventListener("dragleave", handleDragLeave);
+      node.removeEventListener("drop", handleDrop);
+    };
+  }, [client, normalizedWorkspaceRoot, uploadDroppedFiles]);
+
   const rowActions = useMemo<EntryRowActions>(
     () => ({
       onEntryPress: handleEntryPress,
+      onEntryDoubleClick: fileActions.canOpenInDefaultApp ? handleOpenEntryInDefaultApp : undefined,
       onSelectEntry: handleSelectEntry,
       onCopyPath: fileActions.copyPath,
       onCopyRelativePath: fileActions.copyRelativePath,
       onOpenInEditor: openDirectoryInEditor ? handleOpenDirectoryInEditor : undefined,
       editorTargetName: openDirectoryInEditor?.targetName,
+      onOpenInDefaultApp: fileActions.canOpenInDefaultApp ? handleOpenEntryInDefaultApp : undefined,
       onRevealEntry: fileActions.revealTargetName ? handleRevealEntry : undefined,
       revealTargetName: fileActions.revealTargetName ?? undefined,
       onDownloadEntry: handleDownloadEntry,
@@ -1071,6 +1301,7 @@ export function FileExplorerPane({
       handleEntryPress,
       handleNewEntry,
       handleOpenDirectoryInEditor,
+      handleOpenEntryInDefaultApp,
       handleRenameEntry,
       handleRevealEntry,
       handleSelectEntry,
@@ -1206,10 +1437,11 @@ export function FileExplorerPane({
 
   return (
     <View
+      ref={dropContainerRef}
       {...{
         onContextMenu: (event: { preventDefault?: () => void }) => event.preventDefault?.(),
       }}
-      style={styles.container}
+      style={[styles.container, dropTargetDir !== null && styles.dropActiveContainer]}
     >
       <FileExplorerPaneContent
         error={displayedError}
@@ -1237,6 +1469,15 @@ export function FileExplorerPane({
         handleRetry={handleRetry}
         sortTriggerStyle={sortTriggerStyle}
       />
+      {dropTargetDir !== null || isUploadingDrop ? (
+        <View pointerEvents="none" style={styles.dropBanner}>
+          <Text style={styles.dropBannerText} numberOfLines={1}>
+            {isUploadingDrop
+              ? "Uploading files to workspace..."
+              : `Drop files to upload to ${dropTargetDir === "." ? "workspace root" : dropTargetDir}`}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -2012,5 +2253,28 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     gap: theme.spacing[2],
     padding: theme.spacing[4],
+  },
+  dropActiveContainer: {
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
+    borderRadius: theme.borderRadius.sm,
+  },
+  dropBanner: {
+    position: "absolute",
+    left: theme.spacing[2],
+    right: theme.spacing[2],
+    bottom: theme.spacing[2],
+    paddingVertical: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[2],
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface2,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
+    alignItems: "center",
+  },
+  dropBannerText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
   },
 }));

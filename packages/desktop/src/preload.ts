@@ -120,6 +120,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     }) => ipcRenderer.invoke("paseo:editor:openTarget", input),
     openDefaultApp: (input: { path: string }) =>
       ipcRenderer.invoke("paseo:editor:openDefaultApp", input),
+    openDownloadedFile: (input: { fileName: string; data: Uint8Array }) =>
+      ipcRenderer.invoke("paseo:editor:openDownloadedFile", input),
   },
   webUtils: {
     getPathForFile: (file: File) => webUtils.getPathForFile(file),
@@ -176,9 +178,11 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ipcRenderer.invoke("paseo:browser-proxy:release-host", serverId),
     deliverProxyTicket: (input: { requestId: string; ticket?: string; error?: string }) =>
       ipcRenderer.invoke("paseo:browser-proxy:deliver-ticket", input),
+    stageUpload: (input: { browserId: string; files: Array<{ name: string; data: Uint8Array }> }) =>
+      ipcRenderer.invoke("paseo:browser:stage-upload", input),
     executeAutomationCommand: (
       request: Record<string, unknown>,
-      context: { serverId: string; uploadRoot: string | null },
+      context: { serverId: string; uploadRoot: string | null; stagedUploadId?: string },
     ) => ipcRenderer.invoke("paseo:browser:execute-automation-command", request, context),
     acknowledgeFocusGuard: (input: { token: string; composing: boolean }) =>
       ipcRenderer.send("paseo:browser:focus-guard-ready", input),

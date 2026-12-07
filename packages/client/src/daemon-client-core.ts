@@ -884,6 +884,10 @@ export interface FileUploadInput {
   modifiedAt?: string;
   requestId?: string;
   chunkSize?: number;
+  workspace?: {
+    cwd: string;
+    targetDirectory?: string;
+  };
 }
 export type FileUploadResult = FileUploadResponse["payload"];
 type FileDownloadTokenPayload = FileDownloadTokenResponse["payload"];
@@ -6543,6 +6547,14 @@ export class DaemonClientCore {
         size: bytes.byteLength,
         modifiedAt,
         requestId: resolvedRequestId,
+        ...(input.workspace
+          ? {
+              workspace: {
+                cwd: input.workspace.cwd,
+                targetDirectory: input.workspace.targetDirectory ?? ".",
+              },
+            }
+          : {}),
       },
       responseType: "file.upload.response",
       timeout: 0,

@@ -1,3 +1,4 @@
+import { tmpdir } from "node:os";
 import { ipcMain, nativeImage } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
@@ -30,6 +31,7 @@ import {
   type PointerFocusGuardResult,
 } from "./focus-guard.js";
 import { BrowserSnapshotEngine } from "./snapshot-engine.js";
+import { UploadStaging, UploadStagingError, type StagedUploadFile } from "./upload-staging.js";
 import {
   listRegisteredPaseoBrowserIdsForWorkspace,
   getPaseoBrowserWebContentsForHostWindow,
@@ -585,7 +587,11 @@ function createRegistry(hostContents: FocusGuardHostWebContents): BrowserRegistr
   };
 }
 
-function parseAutomationExecutionContext(rawContext: unknown): AutomationExecutionContext | null {
+interface ParsedExecutionContext extends AutomationExecutionContext {
+  stagedUploadId: string | null;
+}
+
+function parseAutomationExecutionContext(rawContext: unknown): ParsedExecutionContext | null {
   if (typeof rawContext !== "object" || rawContext === null || Array.isArray(rawContext)) {
     return null;
   }
@@ -599,14 +605,93 @@ function parseAutomationExecutionContext(rawContext: unknown): AutomationExecuti
   ) {
     return null;
   }
+  if (record.stagedUploadId !== undefined && typeof record.stagedUploadId !== "string") {
+    return null;
+  }
   return {
     serverId: record.serverId.trim(),
     uploadRoot: typeof record.uploadRoot === "string" ? record.uploadRoot.trim() : null,
+    stagedUploadId: typeof record.stagedUploadId === "string" ? record.stagedUploadId : null,
   };
 }
 
-export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
+function parseStagedUploadFiles(raw: unknown): StagedUploadFile[] | null {
+  if (!Array.isArray(raw)) return null;
+  const files: StagedUploadFile[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const { name, data } = entry as { name?: unknown; data?: unknown };
+    if (typeof name !== "string" || !(data instanceof Uint8Array)) return null;
+    files.push({ name, data });
+  }
+  return files;
+}
+
+let uploadStaging: UploadStaging | null = null;
+const stagingWatchedBrowserIds = new Set<string>();
+
+/** Removes every file staged for browser_upload; call when the app quits. */
+export function releaseBrowserUploadStaging(): void {
+  uploadStaging?.releaseAllSync();
+}
+
+function getUploadStaging(): UploadStaging {
+  if (!uploadStaging) {
+    uploadStaging = new UploadStaging(tmpdir());
+    void uploadStaging.sweepAbandoned().catch(() => undefined);
+  }
+  return uploadStaging;
+}
+
+export function registerBrowserAutomationIpc(options?: {
+  ipc?: IpcHandlerRegistry;
+  staging?: UploadStaging;
+}): void {
   const ipc = options?.ipc ?? ipcMain;
+  if (options?.staging) uploadStaging = options.staging;
+  const staging = getUploadStaging();
+
+  // A remote workspace's browser_upload: the app fetched the files from the daemon, which
+  // checked them against the workspace; main writes them where this tab's Chromium can read them.
+  ipc.handle("paseo:browser:stage-upload", async (event, rawInput: unknown) => {
+    const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
+    if (!hostContents || typeof hostContents.id !== "number") {
+      return { ok: false as const, message: "Staging an upload requires a host window." };
+    }
+    const input = (typeof rawInput === "object" && rawInput !== null ? rawInput : {}) as {
+      browserId?: unknown;
+      files?: unknown;
+    };
+    const files = parseStagedUploadFiles(input.files);
+    if (typeof input.browserId !== "string" || !files) {
+      return { ok: false as const, message: "Invalid staged upload." };
+    }
+    const browserId = input.browserId;
+    const contents = getPaseoBrowserWebContentsForHostWindow(browserId, hostContents.id);
+    if (!contents) {
+      return { ok: false as const, message: `No browser tab found for ID: ${browserId}` };
+    }
+    try {
+      const stageId = await staging.stage(browserId, files);
+      if (!stagingWatchedBrowserIds.has(browserId)) {
+        stagingWatchedBrowserIds.add(browserId);
+        // Chromium reads the files when the page does, so they last as long as the tab.
+        contents.once("destroyed", () => {
+          stagingWatchedBrowserIds.delete(browserId);
+          void staging.releaseBrowser(browserId).catch(() => undefined);
+        });
+      }
+      return { ok: true as const, stageId };
+    } catch (error) {
+      return {
+        ok: false as const,
+        message:
+          error instanceof UploadStagingError
+            ? error.message
+            : `Could not stage the upload: ${error instanceof Error ? error.message : String(error)}`,
+      };
+    }
+  });
 
   ipc.handle(
     "paseo:browser:execute-automation-command",
@@ -648,9 +733,28 @@ export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistr
           },
         };
       }
-      return executeAutomationCommand(parsed.data, registry, parsedContext, {
-        snapshotEngine: hostSnapshotEngines.get(hostContents),
-      });
+      const { stagedUploadId, ...context } = parsedContext;
+      let stagedUploadPaths: string[] | null = null;
+      if (stagedUploadId !== null && parsed.data.command.command === "upload") {
+        stagedUploadPaths = staging.resolve(stagedUploadId, parsed.data.command.args.browserId);
+        if (!stagedUploadPaths) {
+          return {
+            requestId: parsed.data.requestId,
+            ok: false as const,
+            error: {
+              code: "browser_unsupported" as const,
+              message: "The staged upload files are gone. Run browser_upload again.",
+              retryable: true,
+            },
+          };
+        }
+      }
+      return executeAutomationCommand(
+        parsed.data,
+        registry,
+        { ...context, stagedUploadPaths },
+        { snapshotEngine: hostSnapshotEngines.get(hostContents) },
+      );
     },
   );
 }

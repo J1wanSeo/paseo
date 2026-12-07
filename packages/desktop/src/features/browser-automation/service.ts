@@ -112,7 +112,13 @@ export function hasPaintedPixels(image: TabImage): boolean {
 
 export interface AutomationExecutionContext {
   serverId: string;
+  /** The workspace directory on this computer; null when the workspace is on another host. */
   uploadRoot: string | null;
+  /**
+   * For a workspace on another host: the browser_upload files the app fetched from its daemon
+   * and staged on this computer, in the order of the command's `filePaths`.
+   */
+  stagedUploadPaths?: string[] | null;
 }
 
 export interface BrowserRegistry {
@@ -366,6 +372,7 @@ export function executeAutomationCommand(
     requestId,
     scope,
     uploadRoot: context.uploadRoot,
+    stagedUploadPaths: context.stagedUploadPaths ?? null,
     registry,
     snapshotEngine,
   });
@@ -377,6 +384,7 @@ interface CommandHandlerContext {
   requestId: string;
   scope: BrowserWorkspaceScope;
   uploadRoot: string | null;
+  stagedUploadPaths: string[] | null;
   registry: BrowserRegistry;
   snapshotEngine: BrowserSnapshotEngine;
 }
@@ -522,12 +530,20 @@ const commandHandlers: Record<BrowserAutomationCommand["command"], CommandHandle
       registry,
     );
   },
-  upload: ({ request, command, requestId, scope, uploadRoot, registry, snapshotEngine }) => {
+  upload: ({
+    request,
+    command,
+    requestId,
+    scope,
+    uploadRoot,
+    stagedUploadPaths,
+    registry,
+    snapshotEngine,
+  }) => {
     const uploadCommand = command as Extract<BrowserAutomationCommand, { command: "upload" }>;
     return executeUpload(
       requestId,
-      request.cwd,
-      uploadRoot,
+      { cwd: request.cwd, uploadRoot, stagedUploadPaths },
       scope,
       uploadCommand.args.browserId,
       { ref: uploadCommand.args.ref, filePaths: uploadCommand.args.filePaths },
@@ -1754,8 +1770,11 @@ function isAllowedPageUrl(value: string): boolean {
 
 async function executeUpload(
   requestId: string,
-  cwd: string | undefined,
-  uploadRoot: string | null,
+  source: {
+    cwd: string | undefined;
+    uploadRoot: string | null;
+    stagedUploadPaths: string[] | null;
+  },
   scope: BrowserWorkspaceScope,
   browserId: string,
   input: { ref: string; filePaths: string[] },
@@ -1767,11 +1786,11 @@ async function executeUpload(
     return target;
   }
   return withDialogCapture(target.contents, async () => {
-    if (!uploadRoot) {
+    if (!source.uploadRoot && !source.stagedUploadPaths) {
       return fail(
         requestId,
         "browser_unsupported",
-        "browser_upload is only supported for local workspaces.",
+        "browser_upload could not get the workspace files onto this computer. Update Paseo on this computer.",
       );
     }
     if (!target.contents.sendDebugCommand) {
@@ -1785,6 +1804,20 @@ async function executeUpload(
     if (!resolved.ok) {
       return staleRefFailure(requestId, input.ref);
     }
+    // Files staged from a remote daemon were checked against the workspace there; local paths
+    // are checked here.
+    const filePaths =
+      source.stagedUploadPaths ??
+      resolveWorkspaceFilePaths(input.filePaths, source.uploadRoot ?? "", source.cwd);
+    if (!filePaths || filePaths.length !== input.filePaths.length) {
+      return fail(
+        requestId,
+        "browser_unsupported",
+        "browser_upload only accepts files inside the agent workspace.",
+      );
+    }
+    // The agent named workspace paths; staged copies are an implementation detail.
+    const reportedPaths = source.stagedUploadPaths ? input.filePaths : filePaths;
     if (resolved.target.frames.length > 1) {
       return uploadIntoChildFrame({
         requestId,
@@ -1792,16 +1825,9 @@ async function executeUpload(
         contents: target.contents,
         refTarget: resolved.target,
         ref: input.ref,
-        filePaths: resolveWorkspaceFilePaths(input.filePaths, uploadRoot, cwd),
+        filePaths,
+        reportedPaths,
       });
-    }
-    const filePaths = resolveWorkspaceFilePaths(input.filePaths, uploadRoot, cwd);
-    if (!filePaths) {
-      return fail(
-        requestId,
-        "browser_unsupported",
-        "browser_upload only accepts files inside the agent workspace.",
-      );
     }
     const uploaded = await setFileInputFiles(
       cdpSender(target.contents),
@@ -1819,7 +1845,7 @@ async function executeUpload(
         command: "upload",
         browserId: target.browserId,
         ref: input.ref,
-        filePaths,
+        filePaths: reportedPaths,
       },
     };
   });
@@ -1834,16 +1860,10 @@ async function uploadIntoChildFrame(input: {
   contents: TabContents;
   refTarget: BrowserRefTarget;
   ref: string;
-  filePaths: string[] | null;
+  filePaths: string[];
+  reportedPaths: string[];
 }): Promise<AutomationCommandPayload> {
   const { requestId, contents, refTarget, ref, filePaths } = input;
-  if (!filePaths) {
-    return fail(
-      requestId,
-      "browser_unsupported",
-      "browser_upload only accepts files inside the agent workspace.",
-    );
-  }
   if (!contents.withFrameDebugSessions) {
     return fail(requestId, "browser_unsupported", "browser_upload into a frame requires CDP");
   }
@@ -1867,7 +1887,7 @@ async function uploadIntoChildFrame(input: {
   return {
     requestId,
     ok: true,
-    result: { command: "upload", browserId: input.browserId, ref, filePaths },
+    result: { command: "upload", browserId: input.browserId, ref, filePaths: input.reportedPaths },
   };
 }
 

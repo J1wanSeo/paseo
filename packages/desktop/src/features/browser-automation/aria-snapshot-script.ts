@@ -90,6 +90,7 @@ export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
       if (type === 'range') return 'slider';
       if (type === 'number') return 'spinbutton';
       if (type === 'search') return 'searchbox';
+      if (type === 'file') return 'file_input';
       if (type === 'hidden') return null;
       return 'textbox';
     }
@@ -113,8 +114,24 @@ export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
     return closestLabel ? normalizeText(closestLabel.textContent) : '';
   }
 
+  function isFileInput(element) {
+    return element instanceof Element &&
+      element.tagName.toLowerCase() === 'input' &&
+      (element.getAttribute('type') || '').toLowerCase() === 'file';
+  }
+
   function nameFor(element, role) {
     const tag = element.tagName.toLowerCase();
+    // A file input's value is the chosen file's fake path; naming it by that would make its ref
+    // stale after the first upload.
+    if (role === 'file_input') {
+      return normalizeText([
+        element.getAttribute('aria-label'),
+        labelText(element),
+        element.getAttribute('title'),
+        element.getAttribute('name')
+      ].find((piece) => normalizeText(piece).length > 0) || '');
+    }
     const labelledBy = element.getAttribute('aria-labelledby');
     if (labelledBy) {
       const text = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.textContent || '').join(' ');
@@ -215,6 +232,11 @@ export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
     if (element.getAttribute('aria-expanded')) attrs.push('expanded=' + element.getAttribute('aria-expanded'));
     if (element.getAttribute('aria-pressed')) attrs.push('pressed=' + element.getAttribute('aria-pressed'));
     if (element.getAttribute('aria-selected')) attrs.push('selected=' + element.getAttribute('aria-selected'));
+    if (role === 'file_input') {
+      if (element.getAttribute('accept')) attrs.push('accept=' + element.getAttribute('accept'));
+      if (element.hasAttribute('multiple')) attrs.push('multiple');
+      if (visibilityFor(element) !== 'box' || element.closest('[aria-hidden="true"]')) attrs.push('hidden');
+    }
     return attrs;
   }
 
@@ -266,6 +288,37 @@ export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
     return capped;
   }
 
+  // Upload widgets hide their <input type=file> behind a styled button, often with display:none,
+  // opacity:0 or a 0x0 box, and the page opens it from a click handler. browser_upload sets files
+  // on the input directly, so every enabled file input gets a ref, hidden or not.
+  function fileInputNode(element) {
+    if (inheritedDisabled(element)) return null;
+    const name = nameFor(element, 'file_input');
+    const node = elementNode(element, 'file_input', name);
+    if (refCount < MAX_REFS) {
+      const ref = '@e' + (REF_START + refCount + 1);
+      refCount += 1;
+      runtime.refs.set(ref, { element, fingerprint: fingerprintFor(element, 'file_input', name) });
+      node.ref = ref;
+    } else {
+      truncated = true;
+    }
+    return node;
+  }
+
+  // The file inputs inside a subtree the snapshot otherwise leaves out.
+  function hiddenFileInputs(element, depth) {
+    const nodes = [];
+    for (const input of Array.from(element.querySelectorAll('input[type="file" i]'))) {
+      if (!countNode(depth + 1)) break;
+      const node = fileInputNode(input);
+      if (node) nodes.push(node);
+      if (truncated) break;
+    }
+    if (nodes.length === 0) return null;
+    return nodes.length === 1 ? nodes[0] : { kind: 'group', children: nodes };
+  }
+
   function visitNode(domNode, depth) {
     if (!countNode(depth)) return null;
     if (domNode.nodeType === Node.TEXT_NODE) {
@@ -274,9 +327,11 @@ export function buildAriaSnapshotScript(budget: AriaSnapshotBudget): string {
       return textNode(text);
     }
     if (!(domNode instanceof Element)) return null;
+    if (isFileInput(domNode)) return fileInputNode(domNode);
     const visibility = visibilityFor(domNode);
-    if (!visibility) return null;
-    if (domNode.getAttribute('aria-hidden') === 'true') return null;
+    if (!visibility || domNode.getAttribute('aria-hidden') === 'true') {
+      return hiddenFileInputs(domNode, depth);
+    }
 
     const role = roleFor(domNode);
     const name = role ? nameFor(domNode, role) : '';

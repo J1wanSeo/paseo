@@ -47,7 +47,18 @@ interface BrowserAutomationClient {
     handler: (message: BrowserAutomationExecuteRequest) => void,
   ): () => void;
   sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void;
+  readFile?: (
+    cwd: string,
+    path: string,
+    requestId?: string,
+    maxBytes?: number,
+    timeout?: number,
+  ) => Promise<{ bytes: Uint8Array; size: number }>;
 }
+
+const MAX_REMOTE_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_REMOTE_UPLOAD_BYTES = 200 * 1024 * 1024;
+const MAX_REMOTE_UPLOAD_FILES = 32;
 
 export interface BrowserAutomationHandlerOptions {
   client: BrowserAutomationClient;
@@ -119,6 +130,8 @@ export function mountBrowserAutomationDaemonClientHandler(
         }),
       sendBrowserAutomationExecuteResponse: (response) =>
         client.sendBrowserAutomationExecuteResponse(response),
+      readFile: (cwd, path, requestId, maxBytes, timeout) =>
+        client.readFile(cwd, path, requestId, maxBytes, timeout),
     },
     ...(options?.serverId ? { serverId: options.serverId } : {}),
   });
@@ -221,12 +234,25 @@ async function handleBrowserAutomationRequest(params: {
   client.sendBrowserAutomationExecuteResponse({
     type: "browser.automation.execute.response",
     payload: await forwardAutomationRequest({
+      client,
       request,
       serverId,
       executeAutomationCommand,
+      stageUpload: browserHost?.stageUpload,
       readHostBrowserRouting,
     }),
   });
+}
+
+function resolveWorkspaceDirectory(input: {
+  serverId: string;
+  workspaceId: string;
+}): string | null {
+  const directory = useSessionStore
+    .getState()
+    .sessions[input.serverId]?.workspaces.get(input.workspaceId)
+    ?.workspaceDirectory?.trim();
+  return directory || null;
 }
 
 function resolveWorkspaceUploadRoot(input: {
@@ -237,20 +263,160 @@ function resolveWorkspaceUploadRoot(input: {
   if (input.readHostBrowserRouting(input.serverId).kind !== "local") {
     return null;
   }
-  const directory = useSessionStore
-    .getState()
-    .sessions[input.serverId]?.workspaces.get(input.workspaceId)
-    ?.workspaceDirectory?.trim();
-  return directory || null;
+  return resolveWorkspaceDirectory({ serverId: input.serverId, workspaceId: input.workspaceId });
+}
+
+function isAbsoluteRemotePath(filePath: string): boolean {
+  return /^([a-zA-Z]:[\\/]|\/|\\\\)/.test(filePath);
+}
+
+function resolveRemoteUploadTargetPath(filePath: string, cwd: string | undefined): string {
+  const trimmed = filePath.trim();
+  if (!trimmed || isAbsoluteRemotePath(trimmed)) {
+    return trimmed;
+  }
+  const trimmedCwd = cwd?.trim();
+  if (!trimmedCwd) {
+    return trimmed;
+  }
+  const sep = trimmedCwd.includes("\\") && !trimmedCwd.includes("/") ? "\\" : "/";
+  const normalizedCwd = trimmedCwd.endsWith(sep) ? trimmedCwd.slice(0, -1) : trimmedCwd;
+  return `${normalizedCwd}${sep}${trimmed}`;
+}
+
+function extractRemoteFileName(filePath: string): string {
+  const parts = filePath.replaceAll("\\", "/").split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? "upload";
+}
+
+async function stageRemoteUploadFiles(params: {
+  client: BrowserAutomationClient;
+  request: BrowserAutomationExecuteRequest;
+  command: Extract<BrowserAutomationExecuteRequest["command"], { command: "upload" }>;
+  serverId: string;
+  workspaceId: string;
+  stageUpload?: NonNullable<DesktopHostBridge["browser"]>["stageUpload"];
+}): Promise<
+  { ok: true; stageId: string } | { ok: false; payload: BrowserAutomationFailurePayload }
+> {
+  const { client, request, command, serverId, workspaceId, stageUpload } = params;
+  if (!stageUpload || !client.readFile) {
+    return {
+      ok: false,
+      payload: browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_unsupported",
+        message:
+          "browser_upload could not get the workspace files onto this computer. Update Paseo on this computer.",
+      }),
+    };
+  }
+
+  const workspaceRoot =
+    resolveWorkspaceDirectory({ serverId, workspaceId }) ?? request.cwd?.trim() ?? null;
+  if (!workspaceRoot) {
+    return {
+      ok: false,
+      payload: browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_unsupported",
+        message: "browser_upload requires a workspace directory to read remote files.",
+      }),
+    };
+  }
+
+  const filePaths = command.args.filePaths;
+  if (filePaths.length === 0 || filePaths.length > MAX_REMOTE_UPLOAD_FILES) {
+    return {
+      ok: false,
+      payload: browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_unsupported",
+        message: `browser_upload supports 1 to ${MAX_REMOTE_UPLOAD_FILES} files at a time.`,
+      }),
+    };
+  }
+
+  const stagedFiles: Array<{ name: string; data: Uint8Array }> = [];
+  let totalBytes = 0;
+  for (const rawFilePath of filePaths) {
+    const targetPath = resolveRemoteUploadTargetPath(rawFilePath, request.cwd);
+    try {
+      const { bytes, size } = await client.readFile(
+        workspaceRoot,
+        targetPath,
+        undefined,
+        MAX_REMOTE_UPLOAD_FILE_BYTES,
+        0,
+      );
+      if (bytes.byteLength !== size) {
+        return {
+          ok: false,
+          payload: browserAutomationFailure({
+            requestId: request.requestId,
+            code: "browser_unsupported",
+            message: `Incomplete file transfer for ${extractRemoteFileName(rawFilePath)}: expected ${size} bytes, received ${bytes.byteLength}.`,
+          }),
+        };
+      }
+      totalBytes += bytes.byteLength;
+      if (totalBytes > MAX_REMOTE_UPLOAD_BYTES) {
+        return {
+          ok: false,
+          payload: browserAutomationFailure({
+            requestId: request.requestId,
+            code: "browser_unsupported",
+            message: `browser_upload files exceed ${MAX_REMOTE_UPLOAD_BYTES} bytes.`,
+          }),
+        };
+      }
+      stagedFiles.push({ name: extractRemoteFileName(rawFilePath), data: bytes });
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        payload: browserAutomationFailure({
+          requestId: request.requestId,
+          code: "browser_unsupported",
+          message: `browser_upload could not read ${rawFilePath} from the workspace: ${detail}`,
+        }),
+      };
+    }
+  }
+
+  const staged = await stageUpload({
+    browserId: command.args.browserId,
+    files: stagedFiles,
+  });
+  if (!staged.ok) {
+    return {
+      ok: false,
+      payload: browserAutomationFailure({
+        requestId: request.requestId,
+        code: "browser_unsupported",
+        message: staged.message,
+      }),
+    };
+  }
+  return { ok: true, stageId: staged.stageId };
 }
 
 async function forwardAutomationRequest(params: {
+  client: BrowserAutomationClient;
   request: BrowserAutomationExecuteRequest;
   serverId?: string;
   executeAutomationCommand: NonNullable<DesktopHostBridge["browser"]>["executeAutomationCommand"];
+  stageUpload?: NonNullable<DesktopHostBridge["browser"]>["stageUpload"];
   readHostBrowserRouting: typeof readHostBrowserRoutingDefault;
 }): Promise<BrowserAutomationResponsePayload> {
-  const { request, serverId, executeAutomationCommand, readHostBrowserRouting } = params;
+  const {
+    client,
+    request,
+    serverId,
+    executeAutomationCommand,
+    stageUpload,
+    readHostBrowserRouting,
+  } = params;
   const normalizedServerId = serverId?.trim();
   const normalizedWorkspaceId = request.workspaceId?.trim();
   if (!normalizedServerId || !normalizedWorkspaceId) {
@@ -274,10 +440,27 @@ async function forwardAutomationRequest(params: {
     readHostBrowserRouting,
   });
 
+  let stagedUploadId: string | undefined;
+  if (request.command.command === "upload" && uploadRoot === null) {
+    const staged = await stageRemoteUploadFiles({
+      client,
+      request,
+      command: request.command,
+      serverId: normalizedServerId,
+      workspaceId: normalizedWorkspaceId,
+      stageUpload,
+    });
+    if (!staged.ok) {
+      return staged.payload;
+    }
+    stagedUploadId = staged.stageId;
+  }
+
   try {
     const payload = await executeAutomationCommand(request, {
       serverId: normalizedServerId,
       uploadRoot,
+      ...(stagedUploadId ? { stagedUploadId } : {}),
     });
     return normalizeBridgePayload(request.requestId, payload);
   } catch (error) {

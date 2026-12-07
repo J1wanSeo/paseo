@@ -1,16 +1,20 @@
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { MAX_SESSION_DOWNLOAD_BYTES } from "@/stores/download-store";
 import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import {
   hasDesktopDefaultAppBridge,
+  hasDesktopOpenDownloadedFileBridge,
   openDesktopTarget,
+  openDownloadedFileInDesktopDefaultApp,
   openInDesktopDefaultApp,
   useDesktopOpenTargets,
 } from "@/workspace/desktop-open-targets";
@@ -56,9 +60,43 @@ export function useWorkspaceFileActions({
   const isLocalDaemon = useIsLocalDaemon(serverId);
   const { targets } = useDesktopOpenTargets({ isLocalExecution: isLocalDaemon });
   const fileManager = targets.find((target) => target.kind === "file-manager");
-  const canOpenInDefaultApp = isLocalDaemon && hasDesktopDefaultAppBridge();
+  const canOpenLocalDefaultApp = isLocalDaemon && hasDesktopDefaultAppBridge();
+  const canOpenRemoteDefaultApp = !isLocalDaemon && hasDesktopOpenDownloadedFileBridge();
   const downloadFile = useFileDownload({ serverId, workspaceId, workspaceRoot: root });
-  const { revealEntry } = useFileExplorerActions({ serverId, workspaceId, workspaceRoot: root });
+  const { revealEntry, requestFileBytes } = useFileExplorerActions({
+    serverId,
+    workspaceId,
+    workspaceRoot: root,
+  });
+
+  const openRemoteInDefaultApp = useCallback(
+    async (absolutePath: string) => {
+      const target = resolveFilePreviewReadTarget({ path: absolutePath, workspaceRoot: root });
+      if (!target) {
+        throw new Error(t("workspace.fileActions.outsideWorkspace"));
+      }
+      const { bytes, size } = await requestFileBytes(
+        target.path,
+        MAX_SESSION_DOWNLOAD_BYTES,
+        target.cwd,
+      );
+      if (bytes.byteLength !== size) {
+        throw new Error(
+          `File transfer incomplete: expected ${size} bytes, received ${bytes.byteLength}.`,
+        );
+      }
+      const fileName = target.path.split(/[\\/]/).pop() || "file";
+      await openDownloadedFileInDesktopDefaultApp({ fileName, data: bytes });
+    },
+    [requestFileBytes, root, t],
+  );
+
+  let defaultApp: ((absolutePath: string) => Promise<void>) | null = null;
+  if (canOpenLocalDefaultApp) {
+    defaultApp = openInDesktopDefaultApp;
+  } else if (canOpenRemoteDefaultApp) {
+    defaultApp = openRemoteInDefaultApp;
+  }
 
   return useMemo(
     () =>
@@ -71,7 +109,7 @@ export function useWorkspaceFileActions({
                 openDesktopTarget({ editorId: fileManager.id, workspacePath: root, filePath }),
             }
           : null,
-        defaultApp: canOpenInDefaultApp ? openInDesktopDefaultApp : null,
+        defaultApp,
         writeClipboard: async (text) => {
           await Clipboard.setStringAsync(text);
         },
@@ -95,7 +133,7 @@ export function useWorkspaceFileActions({
         },
       }),
     [
-      canOpenInDefaultApp,
+      defaultApp,
       downloadFile,
       fileManager,
       isCompact,

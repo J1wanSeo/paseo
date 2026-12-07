@@ -607,6 +607,51 @@ export type ExplorerEntryMutationResult =
   | { status: "ok"; path: string }
   | { status: "error"; error: string };
 
+export async function placeUploadedExplorerFile({
+  root,
+  targetDirectory,
+  fileName,
+  stagedPath,
+}: {
+  root: string;
+  targetDirectory: string;
+  fileName: string;
+  stagedPath: string;
+}): Promise<{ path: string; relativePath: string; fileName: string }> {
+  const baseName = path.basename(fileName.replaceAll("\\", "/")).trim();
+  if (!baseName || baseName === "." || baseName === "..") {
+    throw new Error("Invalid upload file name");
+  }
+  const parent = await resolveScopedPath({ root, relativePath: targetDirectory });
+  const parentStats = await fs.stat(parent.resolvedPath);
+  if (!parentStats.isDirectory()) {
+    throw new Error("Target path is not a directory");
+  }
+  const ext = path.extname(baseName);
+  const stem = ext ? baseName.slice(0, -ext.length) : baseName;
+  for (let attempt = 0; attempt < 1_000; attempt += 1) {
+    const candidateName = attempt === 0 ? baseName : `${stem} (${attempt})${ext}`;
+    const candidatePath = path.join(parent.resolvedPath, candidateName);
+    try {
+      await fs.copyFile(stagedPath, candidatePath, constants.COPYFILE_EXCL);
+      return {
+        path: candidatePath,
+        relativePath: normalizeRelativePath({
+          root,
+          targetPath: path.join(parent.requestedPath, candidateName),
+        }),
+        fileName: candidateName,
+      };
+    } catch (error) {
+      if (isEntryExistsError(error)) {
+        continue;
+      }
+      throw error;
+    }
+  }
+  throw new Error(`Could not find an available filename for "${baseName}"`);
+}
+
 export async function createExplorerEntry({
   root,
   parentPath,

@@ -243,6 +243,44 @@ describe("file uploads", () => {
     });
     expect(readFileSync(path, "utf8")).toBe("hello world");
   });
+
+  it("places workspace-scoped uploads directly into the workspace directory and avoids clobbering", async () => {
+    const { placeUploadedExplorerFile } = await import("../file-explorer/service.js");
+    const paseoHome = makePaseoHome();
+    const workspaceRoot = makePaseoHome();
+    const uploads = new FileUploadStore({
+      paseoHome,
+      placeInWorkspace: async ({ cwd, targetDirectory, fileName, stagedPath }) => {
+        const placed = await placeUploadedExplorerFile({
+          root: cwd,
+          targetDirectory,
+          fileName,
+          stagedPath,
+        });
+        return { path: placed.path, fileName: placed.fileName };
+      },
+    });
+
+    for (const [index, expectedName] of ["notes.txt", "notes (1).txt"].entries()) {
+      const requestId = `req-ws-${index}`;
+      uploads.beginUpload({
+        type: "file.upload.request",
+        fileName: "notes.txt",
+        mimeType: "text/plain",
+        size: 11,
+        modifiedAt: "2026-05-02T00:00:00.000Z",
+        requestId,
+        workspace: { cwd: workspaceRoot, targetDirectory: "." },
+      });
+      await uploads.receiveFrame(uploadBegins(requestId));
+      await uploads.receiveFrame(uploadChunk(requestId, "hello world"));
+      const response = await uploads.receiveFrame(uploadEnds(requestId));
+      expect(response?.payload.error).toBeNull();
+      expect(response?.payload.file?.fileName).toBe(expectedName);
+      expect(response?.payload.file?.path).toBe(join(workspaceRoot, expectedName));
+      expect(readFileSync(join(workspaceRoot, expectedName), "utf8")).toBe("hello world");
+    }
+  });
 });
 
 let uploadCount = 0;

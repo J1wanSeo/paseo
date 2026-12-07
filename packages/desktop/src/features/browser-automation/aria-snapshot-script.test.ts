@@ -65,6 +65,29 @@ class FakeElement extends FakeNode {
     return false;
   }
 
+  public querySelectorAll(selector: string): FakeElement[] {
+    const matches: FakeElement[] = [];
+    const wantFileInput = selector.includes('type="file"');
+    const visit = (node: FakeNode) => {
+      if (node instanceof FakeElement) {
+        if (
+          wantFileInput &&
+          node.tagName.toLowerCase() === "input" &&
+          (node.getAttribute("type") || "").toLowerCase() === "file"
+        ) {
+          matches.push(node);
+        }
+      }
+      for (const child of node.childNodes) {
+        visit(child);
+      }
+    };
+    for (const child of this.childNodes) {
+      visit(child);
+    }
+    return matches;
+  }
+
   public getBoundingClientRect() {
     return { x: 0, y: 0, width: 100, height: 20, left: 0, top: 0 };
   }
@@ -72,10 +95,21 @@ class FakeElement extends FakeNode {
 
 function runSnapshot(
   body: FakeElement[],
-  budget: { maxTextLength?: number; snapshotId?: string; owners?: Map<number, FakeElement> } = {},
+  budget: {
+    maxTextLength?: number;
+    snapshotId?: string;
+    owners?: Map<number, FakeElement>;
+    getComputedStyle?: (element: FakeElement) => {
+      display: string;
+      visibility: string;
+      opacity: string;
+    };
+  } = {},
 ) {
   const window: Record<string, unknown> = {
-    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    getComputedStyle:
+      budget.getComputedStyle ??
+      (() => ({ display: "block", visibility: "visible", opacity: "1" })),
   };
   const document = {
     title: "Fixture",
@@ -165,5 +199,33 @@ describe("ARIA snapshot script", () => {
     expect(runtime.resolve("@e1", "snapshot-0")).toEqual({ ok: false, reason: "stale_ref" });
     pay.setAttribute("aria-label", `${label}y`);
     expect(runtime.resolve("@e1", "snapshot-1")).toEqual({ ok: false, reason: "stale_ref" });
+  });
+
+  test("assigns a ref to hidden file inputs inside display:none containers", () => {
+    const fileInput = new FakeElement("INPUT", {
+      type: "file",
+      name: "attachment",
+      accept: ".pdf",
+      multiple: "",
+    });
+    const hiddenWrapper = new FakeElement("DIV", { style: "display:none" }, [fileInput]);
+
+    const { result, runtime } = runSnapshot([hiddenWrapper], {
+      getComputedStyle: (el) =>
+        el === hiddenWrapper || el === fileInput
+          ? { display: "none", visibility: "visible", opacity: "1" }
+          : { display: "block", visibility: "visible", opacity: "1" },
+    });
+
+    expect(result.refs).toEqual(["@e1"]);
+    expect(result.root.children).toEqual([
+      expect.objectContaining({
+        role: "file_input",
+        name: "attachment",
+        ref: "@e1",
+        attributes: expect.arrayContaining(["accept=.pdf", "multiple", "hidden"]),
+      }),
+    ]);
+    expect(runtime.resolve("@e1", "snapshot-1")).toEqual({ ok: true, element: fileInput });
   });
 });

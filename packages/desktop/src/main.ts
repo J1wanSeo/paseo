@@ -60,7 +60,10 @@ import {
 } from "./features/notifications.js";
 import { createExternalUrlOpener } from "./features/opener.js";
 import { createBrowserCaptureService } from "./features/browser-capture.js";
-import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
+import {
+  registerEditorTargetHandlers,
+  releaseRemoteOpenedFiles,
+} from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { setupApplicationMenu } from "./features/menu.js";
 import {
@@ -122,7 +125,10 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
-import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
+import {
+  registerBrowserAutomationIpc,
+  releaseBrowserUploadStaging,
+} from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit, startAppUpdatePacing } from "./features/auto-updater.js";
 import {
@@ -1334,6 +1340,8 @@ const quitLifecycle = createQuitLifecycle({
     void browserCookieSync.dispose().catch((error) => {
       log.warn("[browser-cookie-sync] failed to flush on quit", error);
     });
+    releaseBrowserUploadStaging();
+    releaseRemoteOpenedFiles();
   },
   stopDesktopManagedDaemonIfNeeded: () =>
     stopDesktopManagedDaemonOnQuitIfNeeded({

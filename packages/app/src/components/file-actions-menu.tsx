@@ -55,6 +55,7 @@ interface FileActionsContextMenuContentProps {
   onOpenFile?: () => void;
   onOpenInEditor?: () => void;
   editorTargetName?: string;
+  onOpenInDefaultApp?: () => void;
   onOpenToSide?: () => void;
   /** Only for a row listed outside the tree, such as a filter match. */
   onRevealInFiles?: () => void;
@@ -84,6 +85,7 @@ export function FileActionsContextMenuContent({
   onOpenFile,
   onOpenInEditor,
   editorTargetName,
+  onOpenInDefaultApp,
   onOpenToSide,
   onRevealInFiles,
   onCopyPath,
@@ -155,6 +157,12 @@ export function FileActionsContextMenuContent({
           }
         : null,
       openInEditorAction,
+      optionalFileAction(availableFile, onOpenInDefaultApp, {
+        key: "open-in-default-app",
+        group: "open",
+        label: t("workspace.fileActions.openInDefaultApp"),
+        icon: ExternalLink,
+      }),
       optionalFileAction(availableFile, onOpenToSide, {
         key: "open-to-side",
         group: "open",
@@ -271,6 +279,7 @@ export function FileActionsContextMenuContent({
     onNewFile,
     onNewFolder,
     onOpenFile,
+    onOpenInDefaultApp,
     openInEditorAction,
     onOpenToSide,
     onRename,

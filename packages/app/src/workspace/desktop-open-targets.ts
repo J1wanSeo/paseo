@@ -87,6 +87,21 @@ export async function openInDesktopDefaultApp(path: string): Promise<void> {
   await openDefaultApp({ path });
 }
 
+export function hasDesktopOpenDownloadedFileBridge(): boolean {
+  return Boolean(getDesktopHost()?.editor?.openDownloadedFile);
+}
+
+export async function openDownloadedFileInDesktopDefaultApp(input: {
+  fileName: string;
+  data: Uint8Array;
+}): Promise<void> {
+  const openDownloadedFile = getDesktopHost()?.editor?.openDownloadedFile;
+  if (!openDownloadedFile) {
+    throw new Error("Desktop editor bridge is unavailable");
+  }
+  await openDownloadedFile(input);
+}
+
 /**
  * Pass `workspacePath` whenever it is known. Project-specific targets such as
  * Xcode are only listed for workspaces they can actually open, so callers that

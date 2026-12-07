@@ -41,6 +41,7 @@ export interface WorkspaceFileCommandsHost {
 
 export interface WorkspaceFileCommands {
   revealTargetName: string | null;
+  canOpenInDefaultApp: boolean;
   /** The actions that apply to one path, in menu order. */
   actionsFor: (path: string, kind: WorkspaceFileKind) => WorkspaceFileAction[];
   copyPath: (path: string) => Promise<void>;
@@ -77,6 +78,7 @@ export function createWorkspaceFileCommands(
 
   const commands: WorkspaceFileCommands = {
     revealTargetName: host.fileManager?.name ?? null,
+    canOpenInDefaultApp: host.defaultApp !== null,
 
     copyPath: (path) => copy(absolutePathOf(path), "path"),
 

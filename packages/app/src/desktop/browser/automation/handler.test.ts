@@ -39,7 +39,23 @@ class FakeStateStorage implements StateStorage {
 
 class FakeDaemonClient {
   public readonly sentResponses: BrowserAutomationExecuteResponse[] = [];
+  public readonly readFileCalls: Array<{ cwd: string; path: string }> = [];
+  public readFileHandler:
+    | ((cwd: string, path: string) => Promise<{ bytes: Uint8Array; size: number }>)
+    | null = null;
   private handler: ((request: BrowserAutomationExecuteRequest) => void) | null = null;
+
+  public readFile = async (
+    cwd: string,
+    path: string,
+  ): Promise<{ bytes: Uint8Array; size: number }> => {
+    this.readFileCalls.push({ cwd, path });
+    if (this.readFileHandler) {
+      return this.readFileHandler(cwd, path);
+    }
+    const bytes = new Uint8Array([1, 2, 3]);
+    return { bytes, size: bytes.byteLength };
+  };
 
   public on(
     type: "browser.automation.execute.request",
@@ -74,6 +90,10 @@ class FakeDaemonClient {
 class FakeBrowserBridge {
   public readonly executedRequests: BrowserAutomationExecuteRequest[] = [];
   public readonly executedContexts: DesktopAutomationExecutionContext[] = [];
+  public readonly stagedUploads: Array<{
+    browserId: string;
+    files: Array<{ name: string; data: Uint8Array }>;
+  }> = [];
   public readonly unregisteredWorkspaceBrowsers: string[] = [];
   public readonly activeWorkspaceBrowsers: Array<{
     browserId: string | null;
@@ -82,6 +102,14 @@ class FakeBrowserBridge {
   }> = [];
   public response: BrowserAutomationResponsePayload | null = null;
   public thrownError: unknown = null;
+
+  public stageUpload = async (input: {
+    browserId: string;
+    files: Array<{ name: string; data: Uint8Array }>;
+  }) => {
+    this.stagedUploads.push(input);
+    return { ok: true as const, stageId: `stage-${this.stagedUploads.length}` };
+  };
 
   public executeAutomationCommand = async (
     request: BrowserAutomationExecuteRequest,
@@ -839,8 +867,17 @@ describe("mountBrowserAutomationHandler", () => {
     });
     remoteHarness.receive(uploadRequest);
     await flushAsyncWork();
+    expect(remoteHarness.client.readFileCalls).toEqual([
+      { cwd: "/home/remote/project", path: "/Users/dev/project/a.txt" },
+    ]);
+    expect(remoteHarness.browser.stagedUploads).toEqual([
+      {
+        browserId: "11111111-1111-4111-8111-111111111111",
+        files: [{ name: "a.txt", data: new Uint8Array([1, 2, 3]) }],
+      },
+    ]);
     expect(remoteHarness.browser.executedContexts).toEqual([
-      { serverId: "remote-1", uploadRoot: null },
+      { serverId: "remote-1", uploadRoot: null, stagedUploadId: "stage-1" },
     ]);
   });
 

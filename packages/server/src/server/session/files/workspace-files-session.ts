@@ -30,6 +30,7 @@ import {
   duplicateExplorerEntry,
   getDownloadableFileInfo,
   listDirectoryEntries,
+  placeUploadedExplorerFile,
   readExplorerFile,
   renameExplorerEntry,
   streamExplorerFile,
@@ -80,7 +81,20 @@ export class WorkspaceFilesSession {
     this.host = options.host;
     this.downloadTokenStore = options.downloadTokenStore;
     this.logger = options.logger;
-    this.fileUploads = new FileUploadStore({ paseoHome: options.paseoHome });
+    this.fileUploads = new FileUploadStore({
+      paseoHome: options.paseoHome,
+      placeInWorkspace: async ({ cwd, targetDirectory, fileName, stagedPath }) => {
+        this.assertOutsideDaemonState(cwd, targetDirectory);
+        this.assertOutsideDaemonState(cwd, path.join(targetDirectory, fileName));
+        const placed = await placeUploadedExplorerFile({
+          root: cwd,
+          targetDirectory,
+          fileName,
+          stagedPath,
+        });
+        return { path: placed.path, fileName: placed.fileName };
+      },
+    });
     this.fileObserver = options.fileObserver ?? workspaceFileObserver;
     this.daemonState = options.daemonState;
   }

@@ -103,6 +103,12 @@ export async function writeUploadedImage(input: {
 interface FileUploadStoreOptions {
   paseoHome: string;
   staleUploadTimeoutMs?: number;
+  placeInWorkspace?: (input: {
+    cwd: string;
+    targetDirectory: string;
+    fileName: string;
+    stagedPath: string;
+  }) => Promise<{ path: string; fileName: string }>;
 }
 
 interface PendingUpload {
@@ -115,6 +121,7 @@ interface PendingUpload {
   mimeType: string;
   size: number;
   path: string;
+  workspace?: { cwd: string; targetDirectory: string };
   receivedBytes: number;
   started: boolean;
   staleTimeout: ReturnType<typeof setTimeout>;
@@ -127,6 +134,7 @@ export class FileUploadStore {
 
   private readonly paseoHome: string;
   private readonly staleUploadTimeoutMs: number;
+  private readonly placeInWorkspace?: FileUploadStoreOptions["placeInWorkspace"];
   private readonly defaultSource = {};
   private readonly pending = new Map<object, Map<string, PendingUpload>>();
 
@@ -134,6 +142,7 @@ export class FileUploadStore {
     this.paseoHome = options.paseoHome;
     this.staleUploadTimeoutMs =
       options.staleUploadTimeoutMs ?? FileUploadStore.defaultStaleUploadTimeoutMs;
+    this.placeInWorkspace = options.placeInWorkspace;
   }
 
   beginUpload(
@@ -156,6 +165,7 @@ export class FileUploadStore {
       mimeType: request.mimeType,
       size: request.size,
       path: join(uploadDir, fileName),
+      ...(request.workspace ? { workspace: request.workspace } : {}),
       receivedBytes: 0,
       started: false,
       staleTimeout: this.createStaleUploadTimeout(source, request.requestId),
@@ -244,6 +254,21 @@ export class FileUploadStore {
         upload,
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
       );
+    }
+    if (upload.workspace) {
+      if (!this.placeInWorkspace) {
+        await this.removeUploadDirectory(upload);
+        return buildUploadResponse(upload, "Workspace file uploads are not supported.");
+      }
+      const placed = await this.placeInWorkspace({
+        cwd: upload.workspace.cwd,
+        targetDirectory: upload.workspace.targetDirectory,
+        fileName: upload.fileName,
+        stagedPath: upload.path,
+      });
+      await this.removeUploadDirectory(upload);
+      upload.path = placed.path;
+      upload.fileName = placed.fileName;
     }
     upload.completed = true;
     return buildUploadResponse(upload, null);

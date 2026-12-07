@@ -93,6 +93,7 @@ export interface DesktopEditorBridge {
   openTarget?: (input: DesktopEditorOpenTargetInput) => Promise<void>;
   /** Opens a file with the application the operating system associates with it. */
   openDefaultApp?: (input: { path: string }) => Promise<void>;
+  openDownloadedFile?: (input: { fileName: string; data: Uint8Array }) => Promise<void>;
 }
 
 export interface DesktopWebUtilsBridge {
@@ -160,7 +161,17 @@ export interface DesktopAttachedBrowserRegistration {
 export interface DesktopAutomationExecutionContext {
   serverId: string;
   uploadRoot: string | null;
+  stagedUploadId?: string;
 }
+
+export interface DesktopStagedUploadFile {
+  name: string;
+  data: Uint8Array;
+}
+
+export type DesktopStageUploadResult =
+  | { ok: true; stageId: string }
+  | { ok: false; message: string };
 
 export type BrowserProfileColor = IdentityColorName;
 
@@ -244,6 +255,10 @@ export interface DesktopBrowserBridge {
     ticket?: string;
     error?: string;
   }) => Promise<void>;
+  stageUpload?: (input: {
+    browserId: string;
+    files: DesktopStagedUploadFile[];
+  }) => Promise<DesktopStageUploadResult>;
   executeAutomationCommand?: (
     request: BrowserAutomationExecuteRequest,
     context: DesktopAutomationExecutionContext,

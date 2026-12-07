@@ -2734,13 +2734,66 @@ describe("executeAutomationCommand", () => {
         ok: false,
         error: {
           code: "browser_unsupported",
-          message: expect.stringMatching(/local/i),
+          message: expect.stringMatching(/workspace files/i),
           retryable: false,
         },
       });
       expect(
         browser.tab.debugCommands.some((entry) => entry.command === "DOM.setFileInputFiles"),
       ).toBe(false);
+    } finally {
+      rmSync(tempRoot, { recursive: true, force: true });
+    }
+  });
+
+  test("upload uses stagedUploadPaths for remote workspaces and reports workspace paths", async () => {
+    const tempRoot = mkdtempSync(joinPath(tmpdir(), "paseo-upload-staged-test-"));
+    const stagedFile = joinPath(tempRoot, "answer.pdf");
+    writeFileSync(stagedFile, "%PDF-1.4");
+
+    try {
+      const browser = new BrowserAutomationHarness();
+      browser.tab.snapshotNodes = [
+        {
+          role: "file_input",
+          tagName: "input",
+          name: "Attachment",
+          ref: "@e1",
+        },
+      ];
+
+      await browser.snapshot();
+      const result = await executeAutomationCommand(
+        {
+          type: "browser.automation.execute.request",
+          requestId: "req-upload-staged",
+          agentId: "agent-1",
+          cwd: "/remote/workspace",
+          workspaceId: WORKSPACE_A,
+          command: {
+            command: "upload",
+            args: { browserId: BROWSER_A, ref: "@e1", filePaths: ["docs/answer.pdf"] },
+          },
+        },
+        browser.registry,
+        { serverId: SERVER_A, uploadRoot: null, stagedUploadPaths: [stagedFile] },
+        { snapshotEngine: browser.snapshotEngine },
+      );
+
+      expect(result).toEqual({
+        requestId: "req-upload-staged",
+        ok: true,
+        result: {
+          command: "upload",
+          browserId: BROWSER_A,
+          ref: "@e1",
+          filePaths: ["docs/answer.pdf"],
+        },
+      });
+      const cdpUpload = browser.tab.debugCommands.find(
+        (entry) => entry.command === "DOM.setFileInputFiles",
+      );
+      expect(cdpUpload?.params).toMatchObject({ files: [stagedFile] });
     } finally {
       rmSync(tempRoot, { recursive: true, force: true });
     }

@@ -3464,6 +3464,12 @@ export const FileUploadRequestSchema = z.object({
   size: z.number().int().nonnegative(),
   modifiedAt: z.string(),
   requestId: z.string(),
+  workspace: z
+    .object({
+      cwd: z.string().min(1),
+      targetDirectory: z.string().default("."),
+    })
+    .optional(),
 });
 
 export const ClearAgentAttentionMessageSchema = z.object({
